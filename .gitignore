@@ -78,3 +78,12 @@
 /not-expensive/run/options.txt
 /not-expensive/run/usercache.json
 /not-expensive/run/usernamecache.json
+/not-expensive/run/
+/not-expensive/build/jarjar/jarJar/metadata.json
+/not-expensive/build/libs/not_expensive-1.0-SNAPSHOT.jar
+/not-expensive/build/reobfJar/log.txt
+/not-expensive/build/reobfJar/mappings.tsrg
+/not-expensive/build/reobfJar/output.jar
+/not-expensive/build/tmp/compileJava/compileTransaction/stash-dir/NotExpensive.class.uniqueId2
+/not-expensive/build/tmp/compileJava/compileTransaction/stash-dir/NotExpensiveConfig.class.uniqueId1
+/not-expensive/build/tmp/jar/MANIFEST.MF

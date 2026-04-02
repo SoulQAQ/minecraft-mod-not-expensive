@@ -19,6 +19,9 @@ import java.util.Map;
  * - 消耗等级上限
  * - 三项权重比例系数（材质、耐久、附魔）
  * - 材质权重映射表
+ * - 无附魔折扣系数
+ * - 多材料惩罚配置
+ * - 附魔强度指数
  * </p>
  *
  * @author Soul2
@@ -30,7 +33,7 @@ public class NotExpensiveConfig {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final ForgeConfigSpec.Builder BUILDER = new ForgeConfigSpec.Builder();
 
-    // ==================== 配置项定义 ====================
+    // ==================== 基础配置项定义 ====================
 
     /**
      * 消耗等级上限
@@ -72,6 +75,41 @@ public class NotExpensiveConfig {
                     "Will be normalized with other weight ratios during calculation.",
                     "Default: 0.4")
             .defineInRange("enchantmentWeightRatio", 0.4, 0.0, 10.0);
+
+    // ==================== 高级配置项定义 ====================
+
+    /**
+     * 无附魔折扣系数
+     * 当物品没有任何附魔时，最终经验等级乘以此系数
+     */
+    private static final ForgeConfigSpec.DoubleValue UNENCHANTED_DISCOUNT = BUILDER
+            .comment("Discount multiplier for items without enchantments.",
+                    "When the left item has no enchantments, the final cost is multiplied by this value.",
+                    "Set to 1.0 to disable the discount.",
+                    "Default: 0.6 (40% discount)")
+            .defineInRange("unenchantedDiscount", 0.6, 0.0, 1.0);
+
+    /**
+     * 每个额外材料增加的等级消耗
+     * 当修复需要消耗多个材料时，每多消耗一个材料，最终等级额外增加此值
+     */
+    private static final ForgeConfigSpec.IntValue PER_MATERIAL_ADDITIONAL_COST = BUILDER
+            .comment("Additional level cost per extra material consumed.",
+                    "When repairing requires multiple materials, each additional material adds this many levels.",
+                    "Set to 0 to disable the penalty.",
+                    "Default: 2")
+            .defineInRange("perMaterialAdditionalCost", 2, 0, 100);
+
+    /**
+     * 附魔强度计算指数
+     * 用于非线性附魔强度计算：pow(附魔总数量 + 最高等级, exponent) / 40.0
+     */
+    private static final ForgeConfigSpec.DoubleValue ENCHANTMENT_EXPONENT = BUILDER
+            .comment("Exponent for non-linear enchantment strength calculation.",
+                    "Formula: pow(totalEnchantmentCount + maxEnchantmentLevel, exponent) / 40.0",
+                    "Higher values make high-level enchantments significantly more expensive.",
+                    "Default: 1.5")
+            .defineInRange("enchantmentExponent", 1.5, 1.0, 3.0);
 
     /**
      * 材质权重映射表
@@ -126,6 +164,21 @@ public class NotExpensiveConfig {
     private static Map<String, Double> materialWeights;
 
     /**
+     * 无附魔折扣系数
+     */
+    private static double unenchantedDiscount;
+
+    /**
+     * 每个额外材料增加的等级消耗
+     */
+    private static int perMaterialAdditionalCost;
+
+    /**
+     * 附魔强度计算指数
+     */
+    private static double enchantmentExponent;
+
+    /**
      * 默认材质权重（用于未知材质）
      */
     private static final double DEFAULT_MATERIAL_WEIGHT = 0.5;
@@ -172,6 +225,11 @@ public class NotExpensiveConfig {
         rawDurabilityWeightRatio = DURABILITY_WEIGHT_RATIO.get();
         rawEnchantmentWeightRatio = ENCHANTMENT_WEIGHT_RATIO.get();
 
+        // 加载高级配置值
+        unenchantedDiscount = UNENCHANTED_DISCOUNT.get();
+        perMaterialAdditionalCost = PER_MATERIAL_ADDITIONAL_COST.get();
+        enchantmentExponent = ENCHANTMENT_EXPONENT.get();
+
         // 执行软归一化
         normalizeWeightRatios();
 
@@ -180,6 +238,8 @@ public class NotExpensiveConfig {
 
         LOGGER.info("Not Expensive config loaded - maxLevel: {}, normalized ratios: material={}, durability={}, enchantment={}",
                 maxLevel, normalizedMaterialWeightRatio, normalizedDurabilityWeightRatio, normalizedEnchantmentWeightRatio);
+        LOGGER.info("Advanced config - unenchantedDiscount: {}, perMaterialAdditionalCost: {}, enchantmentExponent: {}",
+                unenchantedDiscount, perMaterialAdditionalCost, enchantmentExponent);
     }
 
     /**
@@ -317,5 +377,32 @@ public class NotExpensiveConfig {
      */
     public static double getDefaultMaterialWeight() {
         return DEFAULT_MATERIAL_WEIGHT;
+    }
+
+    /**
+     * 获取无附魔折扣系数
+     *
+     * @return 无附魔折扣系数
+     */
+    public static double getUnenchantedDiscount() {
+        return unenchantedDiscount;
+    }
+
+    /**
+     * 获取每个额外材料增加的等级消耗
+     *
+     * @return 每个额外材料增加的等级消耗
+     */
+    public static int getPerMaterialAdditionalCost() {
+        return perMaterialAdditionalCost;
+    }
+
+    /**
+     * 获取附魔强度计算指数
+     *
+     * @return 附魔强度计算指数
+     */
+    public static double getEnchantmentExponent() {
+        return enchantmentExponent;
     }
 }

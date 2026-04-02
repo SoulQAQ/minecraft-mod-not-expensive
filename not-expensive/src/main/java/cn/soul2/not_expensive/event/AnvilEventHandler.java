@@ -24,6 +24,10 @@ import java.util.Map;
  * - 废弃原版 RepairCost（累计修复次数惩罚）逻辑
  * - 使用线性加权算法计算经验消耗
  * - 移除 "Too Expensive" 限制
+ * - 支持材料消耗数量精确计算
+ * - 支持无附魔折扣
+ * - 支持非线性附魔强度计算
+ * - 支持多材料惩罚
  * </p>
  *
  * @author Soul2
@@ -40,9 +44,19 @@ public class AnvilEventHandler {
     private static final int RENAME_BASE_COST = 1;
 
     /**
+     * 每个材料恢复的耐久度比例（25%）
+     */
+    private static final double MATERIAL_REPAIR_RATIO = 0.25;
+
+    /**
+     * 相同物品合并时的额外耐久度恢复比例（12%）
+     */
+    private static final double MERGE_BONUS_RATIO = 0.12;
+
+    /**
      * 附魔强度归一化分母
      */
-    private static final double ENCHANTMENT_NORMALIZER = 20.0;
+    private static final double ENCHANTMENT_NORMALIZER = 40.0;
 
     /**
      * 铁砧更新事件处理器
@@ -50,6 +64,7 @@ public class AnvilEventHandler {
      * 当玩家在铁砧中放置物品时触发，用于：
      * - 计算修复/合并/重命名的经验消耗
      * - 生成输出物品
+     * - 计算材料消耗数量
      * </p>
      *
      * @param event 铁砧更新事件
@@ -125,16 +140,26 @@ public class AnvilEventHandler {
     private static void handleRepairOrMerge(ItemStack leftItem, ItemStack rightItem, ItemStack outputItem,
                                             String newName, boolean isRepair, boolean isEnchantmentMerge,
                                             boolean isSameItemMerge, AnvilUpdateEvent event) {
+        // 计算材料消耗数量（仅对材料修复有效）
+        int materialCost = 0;
+        if (isRepair) {
+            materialCost = calculateMaterialCost(leftItem, rightItem);
+        }
+
         // 计算各项得分
         double materialScore = calculateMaterialScore(leftItem);
-        double durabilityScore = calculateDurabilityScore(leftItem, rightItem, isRepair, isSameItemMerge);
+        double durabilityScore = calculateDurabilityScore(leftItem, rightItem, isRepair, isSameItemMerge, materialCost);
         double enchantmentScore = calculateEnchantmentScore(leftItem, rightItem, outputItem, isEnchantmentMerge, isSameItemMerge);
 
         // 应用加权计算最终得分
         double weightedScore = calculateWeightedScore(materialScore, durabilityScore, enchantmentScore);
 
+        // 检查是否无附魔（用于折扣）
+        boolean hasEnchantments = !EnchantmentHelper.getEnchantments(leftItem).isEmpty() ||
+                                  (isEnchantmentMerge || isSameItemMerge && !EnchantmentHelper.getEnchantments(rightItem).isEmpty());
+
         // 计算最终等级消耗
-        int finalCost = calculateFinalCost(weightedScore);
+        int finalCost = calculateFinalCost(weightedScore, materialCost, hasEnchantments);
 
         // 应用重命名
         if (newName != null && !newName.equals(leftItem.getHoverName().getString())) {
@@ -142,7 +167,7 @@ public class AnvilEventHandler {
         }
 
         // 处理耐久度修复
-        applyDurabilityRepair(outputItem, rightItem, isRepair, isSameItemMerge);
+        applyDurabilityRepair(outputItem, rightItem, isRepair, isSameItemMerge, materialCost);
 
         // 抹除修复惩罚
         clearRepairCost(outputItem);
@@ -151,8 +176,13 @@ public class AnvilEventHandler {
         event.setOutput(outputItem);
         event.setCost(finalCost);
 
-        LOGGER.debug("Anvil operation - Material: {}, Durability: {}, Enchantment: {}, Final Cost: {}",
-                materialScore, durabilityScore, enchantmentScore, finalCost);
+        // 设置材料消耗数量（仅对材料修复有效）
+        if (isRepair && materialCost > 1) {
+            event.setMaterialCost(materialCost);
+        }
+
+        LOGGER.debug("Anvil operation - Material: {}, Durability: {}, Enchantment: {}, MaterialCost: {}, Final Cost: {}",
+                materialScore, durabilityScore, enchantmentScore, materialCost, finalCost);
     }
 
     /**
@@ -164,6 +194,45 @@ public class AnvilEventHandler {
      */
     private static boolean canRepairWithMaterial(ItemStack item, ItemStack material) {
         return item.getItem().isValidRepairItem(item, material);
+    }
+
+    /**
+     * 计算材料消耗数量
+     * <p>
+     * 根据左侧物品缺损的耐久度计算需要消耗的材料数量。
+     * 每个材料恢复 25% 最大耐久度。
+     * </p>
+     *
+     * @param leftItem  左侧物品
+     * @param rightItem 右侧物品（修复材料）
+     * @return 需要消耗的材料数量
+     */
+    private static int calculateMaterialCost(ItemStack leftItem, ItemStack rightItem) {
+        if (!leftItem.isDamageableItem()) {
+            return 1;
+        }
+
+        int maxDurability = leftItem.getMaxDamage();
+        int currentDamage = leftItem.getDamageValue();
+        int missingDurability = currentDamage; // 缺损的耐久度
+
+        if (missingDurability <= 0) {
+            return 1; // 没有损坏，至少消耗 1 个材料
+        }
+
+        // 每个材料恢复的耐久度
+        int repairPerMaterial = (int) (maxDurability * MATERIAL_REPAIR_RATIO);
+        if (repairPerMaterial <= 0) {
+            repairPerMaterial = 1; // 确保至少恢复 1 点
+        }
+
+        // 计算需要的材料数量（向上取整）
+        int neededMaterials = (missingDurability + repairPerMaterial - 1) / repairPerMaterial;
+
+        // 限制为右侧物品的实际数量
+        int availableMaterials = rightItem.getCount();
+
+        return Math.min(neededMaterials, availableMaterials);
     }
 
     /**
@@ -242,10 +311,11 @@ public class AnvilEventHandler {
      * @param rightItem       右侧物品
      * @param isRepair        是否为材料修复
      * @param isSameItemMerge 是否为相同物品合并
+     * @param materialCost    材料消耗数量
      * @return 耐久度增量得分 (0.0 - 1.0)
      */
     private static double calculateDurabilityScore(ItemStack leftItem, ItemStack rightItem,
-                                                   boolean isRepair, boolean isSameItemMerge) {
+                                                   boolean isRepair, boolean isSameItemMerge, int materialCost) {
         if (!leftItem.isDamageableItem()) {
             return 0.0;
         }
@@ -258,12 +328,12 @@ public class AnvilEventHandler {
         int repairAmount = 0;
 
         if (isRepair) {
-            // 材料修复：每个材料恢复 25% 最大耐久度
-            repairAmount = maxDurability / 4;
+            // 材料修复：根据实际消耗的材料数量计算恢复量
+            repairAmount = (int) (maxDurability * MATERIAL_REPAIR_RATIO * materialCost);
         } else if (isSameItemMerge) {
             // 相同物品合并：右侧物品剩余耐久度 + 12% 最大耐久度
             int rightDurability = rightItem.getMaxDamage() - rightItem.getDamageValue();
-            repairAmount = rightDurability + maxDurability * 12 / 100;
+            repairAmount = rightDurability + (int) (maxDurability * MERGE_BONUS_RATIO);
         }
 
         // 计算恢复比例
@@ -274,9 +344,9 @@ public class AnvilEventHandler {
     }
 
     /**
-     * 计算附魔强度得分
+     * 计算附魔强度得分（非线性）
      * <p>
-     * 计算公式：(附魔总数量 + 最高附魔等级) / 20.0
+     * 计算公式：pow(附魔总数量 + 最高附魔等级, exponent) / 40.0
      * 超过 1.0 则取 1.0
      * </p>
      *
@@ -325,8 +395,9 @@ public class AnvilEventHandler {
                 .max(Integer::compare)
                 .orElse(0);
 
-        // 计算附魔强度得分
-        double rawScore = (totalEnchantmentCount + maxEnchantmentLevel) / ENCHANTMENT_NORMALIZER;
+        // 使用非线性公式计算附魔强度得分
+        double exponent = NotExpensiveConfig.getEnchantmentExponent();
+        double rawScore = Math.pow(totalEnchantmentCount + maxEnchantmentLevel, exponent) / ENCHANTMENT_NORMALIZER;
 
         // 应用合并后的附魔到输出物品
         if (isEnchantmentMerge || isSameItemMerge) {
@@ -377,14 +448,36 @@ public class AnvilEventHandler {
      * 计算最终等级消耗
      * <p>
      * 公式：ceil(加权总分 * MAX_LEVEL)
+     * 应用无附魔折扣
+     * 应用多材料惩罚
+     * 确保结果在 [1, MAX_LEVEL] 范围内
      * </p>
      *
-     * @param weightedScore 加权总分
+     * @param weightedScore   加权总分
+     * @param materialCost    材料消耗数量
+     * @param hasEnchantments 是否有附魔
      * @return 最终等级消耗
      */
-    private static int calculateFinalCost(double weightedScore) {
+    private static int calculateFinalCost(double weightedScore, int materialCost, boolean hasEnchantments) {
         int maxLevel = NotExpensiveConfig.getMaxLevel();
-        return (int) Math.ceil(weightedScore * maxLevel);
+
+        // 计算基础等级
+        int baseCost = (int) Math.ceil(weightedScore * maxLevel);
+
+        // 应用无附魔折扣
+        if (!hasEnchantments) {
+            double discount = NotExpensiveConfig.getUnenchantedDiscount();
+            baseCost = (int) Math.ceil(baseCost * discount);
+        }
+
+        // 应用多材料惩罚
+        if (materialCost > 1) {
+            int additionalCost = (materialCost - 1) * NotExpensiveConfig.getPerMaterialAdditionalCost();
+            baseCost += additionalCost;
+        }
+
+        // 确保结果在有效范围内 [1, maxLevel]
+        return Math.max(1, Math.min(maxLevel, baseCost));
     }
 
     /**
@@ -394,9 +487,10 @@ public class AnvilEventHandler {
      * @param rightItem       右侧物品
      * @param isRepair        是否为材料修复
      * @param isSameItemMerge 是否为相同物品合并
+     * @param materialCost    材料消耗数量
      */
     private static void applyDurabilityRepair(ItemStack outputItem, ItemStack rightItem,
-                                              boolean isRepair, boolean isSameItemMerge) {
+                                              boolean isRepair, boolean isSameItemMerge, int materialCost) {
         if (!outputItem.isDamageableItem()) {
             return;
         }
@@ -406,12 +500,12 @@ public class AnvilEventHandler {
         int repairAmount = 0;
 
         if (isRepair) {
-            // 材料修复：每个材料恢复 25% 最大耐久度
-            repairAmount = maxDurability / 4;
+            // 材料修复：根据实际消耗的材料数量计算恢复量
+            repairAmount = (int) (maxDurability * MATERIAL_REPAIR_RATIO * materialCost);
         } else if (isSameItemMerge) {
             // 相同物品合并
             int rightDurability = rightItem.getMaxDamage() - rightItem.getDamageValue();
-            repairAmount = rightDurability + maxDurability * 12 / 100;
+            repairAmount = rightDurability + (int) (maxDurability * MERGE_BONUS_RATIO);
         }
 
         int newDamage = Math.max(0, currentDamage - repairAmount);
